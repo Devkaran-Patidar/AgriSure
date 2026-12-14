@@ -151,6 +151,20 @@ export default function ContractDetail() {
     }
   };
 
+  const confirmDelivery = async () => {
+    setActionPending("confirm-delivery");
+    setMessage("");
+    try {
+      await apiRequest(`/contracts/${id}/confirm-delivery/`, { method: "POST" });
+      setMessage("Delivery confirmed. You can now release the remaining 80% payment.");
+      await load();
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      setActionPending("");
+    }
+  };
+
   const payAdvance = async () => {
     setAdvancePending(true);
     navigate(`/company/payments?contract=${id}`);
@@ -473,15 +487,28 @@ export default function ContractDetail() {
 
             {user?.role === "COMPANY" &&
               contract.status === "COMPLETED" && (
-                <button
-                  className="btn-primary"
-                  disabled={Boolean(actionPending)}
-                  onClick={releaseFinalPayment}
-                >
-                  {actionPending === "release-final"
-                    ? "Releasing..."
-                    : "Release Final Payment"}
-                </button>
+                <>
+                  {!contract.delivery_confirmed_at && (
+                    <button
+                      className="btn-secondary"
+                      disabled={Boolean(actionPending)}
+                      onClick={confirmDelivery}
+                    >
+                      {actionPending === "confirm-delivery"
+                        ? "Confirming..."
+                        : "Confirm Crop Received"}
+                    </button>
+                  )}
+                  <button
+                    className="btn-primary"
+                    disabled={Boolean(actionPending) || !contract.delivery_confirmed_at}
+                    onClick={releaseFinalPayment}
+                  >
+                    {actionPending === "release-final"
+                      ? "Releasing..."
+                      : "Release 80% Final Payment"}
+                  </button>
+                </>
               )}
           </div>
 

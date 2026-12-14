@@ -51,13 +51,15 @@ class PayAdvanceView(APIView):
             return Response({"detail": "Contract not found."}, status=status.HTTP_404_NOT_FOUND)
         if not contract.is_fully_signed or contract.status != "ACTIVE":
             return Response({"detail": "Both parties must sign before the advance can be paid."}, status=status.HTTP_400_BAD_REQUEST)
-        account = get_or_create_account(contract)
-        if account.status != "FUNDED":
-            return Response({"detail": "Fund the full escrow amount before releasing the 20% advance."}, status=status.HTTP_400_BAD_REQUEST)
-        milestone = contract.payment_milestones.get(sequence=1)
-        if milestone.status == "RELEASED":
-            return Response({"detail": "The advance has already been paid."}, status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
+            account = EscrowAccount.objects.select_for_update().get(contract=contract)
+            milestone = Milestone.objects.select_for_update().get(contract=contract, sequence=1)
+            if account.status != "FUNDED":
+                return Response({"detail": "Fund the full escrow amount before releasing the 20% advance."}, status=status.HTTP_400_BAD_REQUEST)
+            if milestone.status == "RELEASED":
+                return Response({"detail": "The advance has already been paid."}, status=status.HTTP_400_BAD_REQUEST)
+            if milestone.status != "FUNDED":
+                return Response({"detail": "The 20% advance milestone is not funded yet."}, status=status.HTTP_400_BAD_REQUEST)
             milestone.status = "RELEASED"
             milestone.released_at = timezone.now()
             milestone.save(update_fields=["status", "released_at"])
@@ -114,12 +116,17 @@ class FundEscrowView(APIView):
             return Response({"amount": "This field is required."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             amount = Decimal(str(amount))
-        except (InvalidOperation, TypeError):
+        except (InvalidOperation, TypeError, ValueError):
             return Response({"amount": "Enter a valid amount."}, status=status.HTTP_400_BAD_REQUEST)
+        if not amount.is_finite() or amount <= 0:
+            return Response({"amount": "Funding must be greater than zero."}, status=status.HTTP_400_BAD_REQUEST)
         expected = (account.contract.agreed_price or 0) * account.contract.agreed_quantity
         if amount != expected:
             return Response({"amount": f"Funding must equal the contract value ({expected})."}, status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
+            account = EscrowAccount.objects.select_for_update().get(pk=account.pk)
+            if account.status != "UNFUNDED":
+                return Response({"detail": "This escrow account has already been funded."}, status=status.HTTP_400_BAD_REQUEST)
             account.total_amount = amount
             account.status = "FUNDED"
             account.funded_at = timezone.now()
@@ -156,13 +163,20 @@ class ReleaseMilestoneView(APIView):
             return Response({"detail": "The signed contract must be active before the advance can be released."}, status=status.HTTP_400_BAD_REQUEST)
         if milestone.sequence == 2 and milestone.contract.status != "COMPLETED":
             return Response({"detail": "The farmer must record delivery before the final payment can be released."}, status=status.HTTP_400_BAD_REQUEST)
+        if milestone.sequence == 2 and not milestone.contract.delivery_confirmed_at:
+            return Response({"detail": "The buyer must confirm delivery before the final payment can be released."}, status=status.HTTP_400_BAD_REQUEST)
         if milestone.sequence == 2 and milestone.contract.disputes.filter(status__in=("OPEN", "UNDER_REVIEW")).exists():
             return Response({"detail": "Resolve the open contract dispute before releasing the final payment."}, status=status.HTTP_400_BAD_REQUEST)
+        if milestone.sequence == 2 and not milestone.contract.payment_milestones.filter(sequence=1, status="RELEASED").exists():
+            return Response({"detail": "Release the 20% advance before releasing the 80% final payment."}, status=status.HTTP_400_BAD_REQUEST)
 
-        account = get_or_create_account(milestone.contract)
-        if account.status == "UNFUNDED":
-            return Response({"detail": "Fund the escrow account before releasing a milestone."}, status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
+            milestone = Milestone.objects.select_for_update().select_related("contract").get(pk=milestone.pk)
+            account = EscrowAccount.objects.select_for_update().get(contract=milestone.contract)
+            if account.status == "UNFUNDED":
+                return Response({"detail": "Fund the escrow account before releasing a milestone."}, status=status.HTTP_400_BAD_REQUEST)
+            if milestone.status != "FUNDED":
+                return Response({"detail": "This milestone is no longer available for release."}, status=status.HTTP_400_BAD_REQUEST)
             milestone.status = "RELEASED"
             milestone.released_at = timezone.now()
             milestone.save()

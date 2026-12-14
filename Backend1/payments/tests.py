@@ -59,6 +59,10 @@ class PaymentWorkflowTests(TestCase):
         self.assertEqual(delivered.status_code, 200)
 
         self.client.force_authenticate(user=self.company)
+        blocked = self.client.post(f"/api/payments/milestones/{final_milestone_id}/release/")
+        self.assertEqual(blocked.status_code, 400)
+        confirmed = self.client.post(f"/api/contracts/{self.contract.id}/confirm-delivery/")
+        self.assertEqual(confirmed.status_code, 200)
         final_release = self.client.post(f"/api/payments/milestones/{final_milestone_id}/release/")
         self.assertEqual(final_release.status_code, 200)
         self.assertEqual(final_release.data["status"], "RELEASED")

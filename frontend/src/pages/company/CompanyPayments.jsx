@@ -106,8 +106,8 @@ export default function CompanyPayments() {
                   </button>
                 ))}
                 {account.milestones.filter((milestone) => milestone.sequence === 2).map((milestone) => (
-                  <button className="btn-secondary mt-2 disabled:cursor-not-allowed disabled:opacity-50" disabled={milestone.status !== "FUNDED" || account.contract_status !== "COMPLETED"} key={milestone.id} onClick={() => release(milestone.id)}>
-                    {milestone.status === "RELEASED" ? "80% final payment released" : account.contract_status === "COMPLETED" && milestone.status === "FUNDED" ? `Release 80% after delivery (${formatCurrency(milestone.amount)})` : "80% release available after farmer delivery"}
+                  <button className="btn-secondary mt-2 disabled:cursor-not-allowed disabled:opacity-50" disabled={milestone.status !== "FUNDED" || account.contract_status !== "COMPLETED" || !account.delivery_confirmed_at} key={milestone.id} onClick={() => release(milestone.id)}>
+                    {milestone.status === "RELEASED" ? "80% final payment released" : !account.delivery_confirmed_at ? "Confirm receipt in the contract before releasing 80%" : `Release 80% after delivery (${formatCurrency(milestone.amount)})`}
                   </button>
                 ))}
               </div>

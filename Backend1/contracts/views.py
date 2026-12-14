@@ -126,6 +126,8 @@ class ContractViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Only the farmer can mark the crop as delivered.'}, status=status.HTTP_403_FORBIDDEN)
         if contract.status != 'ACTIVE' or not contract.is_fully_signed:
             return Response({'detail': 'Both parties must sign an active contract before delivery.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not contract.payment_milestones.filter(sequence=1, status='RELEASED').exists():
+            return Response({'detail': 'The 20% advance must be released before the crop can be delivered.'}, status=status.HTTP_400_BAD_REQUEST)
         contract.status = 'COMPLETED'
         contract.delivery_at = timezone.now()
         contract.save(update_fields=['status', 'delivery_at', 'updated_at'])
@@ -134,6 +136,26 @@ class ContractViewSet(viewsets.ModelViewSet):
             user=contract.company.user,
             title=f"Crop delivered for contract #{contract.id}",
             message=f"{contract.crop.name} has been delivered. Please confirm final delivery and release the remaining payment.",
+            notification_type='CONTRACT',
+        )
+        return Response(self.get_serializer(contract).data)
+
+    @action(detail=True, methods=['post'], url_path='confirm-delivery')
+    def confirm_delivery(self, request, pk=None):
+        contract = self.get_object()
+        if request.user.role != 'COMPANY':
+            return Response({'detail': 'Only the buyer can confirm delivery.'}, status=status.HTTP_403_FORBIDDEN)
+        if contract.status != 'COMPLETED' or not contract.delivery_at:
+            return Response({'detail': 'The farmer must mark the crop as delivered first.'}, status=status.HTTP_400_BAD_REQUEST)
+        if contract.delivery_confirmed_at:
+            return Response({'detail': 'Delivery has already been confirmed.'}, status=status.HTTP_400_BAD_REQUEST)
+        contract.delivery_confirmed_at = timezone.now()
+        contract.save(update_fields=['delivery_confirmed_at', 'updated_at'])
+        from communications.models import Notification
+        Notification.objects.create(
+            user=contract.farmer.user,
+            title=f"Delivery confirmed for contract #{contract.id}",
+            message="The buyer confirmed receipt. The remaining 80% payment can now be released.",
             notification_type='CONTRACT',
         )
         return Response(self.get_serializer(contract).data)

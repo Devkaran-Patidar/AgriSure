@@ -222,12 +222,19 @@ The platform is designed to support milestone-based payment tracking.
 The current project model uses:
 
 ```text
-20% Advance Payment
-        +
-Final Payment
+Buyer funds the full escrow amount
         ↓
-After Crop Release / Delivery Completion
+Buyer releases 20% advance
+        ↓
+Farmer marks the crop delivered
+        ↓
+Buyer confirms receipt
+        ↓
+Buyer releases the remaining 80%
 ```
+
+The API enforces this sequence for every contract. Farmers can view released
+payouts and payment status, but cannot fund escrow or release payments.
 
 > **Note:** The current implementation provides payment and escrow workflow support. Actual payment processing requires integration with a production payment provider.
 
@@ -590,9 +597,10 @@ The command is designed to be safely executed repeatedly.
 
 It creates demonstration data covering areas such as:
 
-* Farmer accounts
-* Company accounts
+* 10 staged demo accounts: 5 farmers and 5 company/buyer accounts
+* Mixed pending and verified account/profile states
 * Contracts
+* DRAFT, NEGOTIATING, AGREED, ACTIVE, and COMPLETED contract stages
 * Escrow/payment records
 * Crop monitoring
 * Inspections

@@ -18,6 +18,8 @@ class MilestoneSerializer(serializers.ModelSerializer):
 class EscrowAccountSerializer(serializers.ModelSerializer):
     contract_id = serializers.IntegerField(source="contract.id", read_only=True)
     contract_status = serializers.CharField(source="contract.status", read_only=True)
+    delivery_at = serializers.DateTimeField(source="contract.delivery_at", read_only=True)
+    delivery_confirmed_at = serializers.DateTimeField(source="contract.delivery_confirmed_at", read_only=True)
     crop_name = serializers.CharField(source="contract.crop.name", read_only=True)
     farmer_name = serializers.CharField(source="contract.farmer.farm_name", read_only=True)
     company_name = serializers.CharField(source="contract.company.company_name", read_only=True)
@@ -30,6 +32,7 @@ class EscrowAccountSerializer(serializers.ModelSerializer):
         fields = [
             "id", "contract_id", "contract_title", "crop_name", "farmer_name", "company_name",
             "contract_status", "total_amount", "status", "funded_at", "updated_at",
+            "delivery_at", "delivery_confirmed_at",
             "transactions", "milestones",
         ]
         read_only_fields = ["status", "funded_at", "updated_at"]

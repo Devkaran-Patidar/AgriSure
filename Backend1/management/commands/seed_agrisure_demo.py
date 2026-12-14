@@ -6,225 +6,281 @@ from django.db import transaction
 from django.utils import timezone
 
 from Accounts.models import CompanyProfile, FarmerProfile, User
+from communications.models import Message, Notification
 from contracts.models import Contract
 from farmer.models import Crop
+from monitoring.models import CropUpdate, Inspection
 from negotiations.models import NegotiationOffer
 from payments.models import EscrowAccount, FundingTransaction, Milestone
-from payments.views import get_or_create_account
 
 
 class Command(BaseCommand):
-    help = "Create an idempotent AgriSure workflow demo: 4 farmers, 2 buyers, 10 crops, and staged contracts."
+    help = "Create 10 staged demo users and a complete contract workflow."
 
     password = "DemoPass123!"
 
     @transaction.atomic
     def handle(self, *args, **options):
         farmers = [
-            ("Asha", "Verma", "asha.demo@agrisure.test", "Green Valley Farm"),
-            ("Ravi", "Kumar", "ravi.demo@agrisure.test", "Kisan Fields"),
-            ("Meena", "Patel", "meena.demo@agrisure.test", "Sunrise Organics"),
-            ("Imran", "Khan", "imran.demo@agrisure.test", "Harvest House"),
+            ("Asha", "Verma", "asha.stage@agrisure.test", "Green Valley Farm", "PENDING"),
+            ("Ravi", "Kumar", "ravi.stage@agrisure.test", "Kisan Fields", "VERIFIED"),
+            ("Meena", "Patel", "meena.stage@agrisure.test", "Sunrise Organics", "VERIFIED"),
+            ("Imran", "Khan", "imran.stage@agrisure.test", "Harvest House", "PENDING"),
+            ("Pooja", "Singh", "pooja.stage@agrisure.test", "Riverbend Farm", "VERIFIED"),
         ]
         buyers = [
-            ("HarvestLink Foods", "buyer.one@agrisure.test"),
-            ("FreshRoute Markets", "buyer.two@agrisure.test"),
+            ("HarvestLink Foods", "harvestlink.stage@agrisure.test", "PENDING"),
+            ("FreshRoute Markets", "freshroute.stage@agrisure.test", "VERIFIED"),
+            ("GreenBasket Retail", "greenbasket.stage@agrisure.test", "VERIFIED"),
+            ("AgroTrade Processors", "agrotrade.stage@agrisure.test", "PENDING"),
+            ("National Grain Co.", "nationalgrain.stage@agrisure.test", "VERIFIED"),
         ]
 
-        self.admin()
-        farmer_profiles = [self.farmer(*spec, index=index) for index, spec in enumerate(farmers, start=1)]
-        buyer_profiles = [self.buyer(*spec) for spec in buyers]
-        crops = self.create_crops(farmer_profiles)
+        farmer_profiles = [
+            self.farmer(first, last, email, farm, verification, index)
+            for index, (first, last, email, farm, verification) in enumerate(farmers, start=1)
+        ]
+        buyer_profiles = [
+            self.buyer(name, email, verification)
+            for name, email, verification in buyers
+        ]
 
-        completed_one = self.contract(crops[0], buyer_profiles[0], "COMPLETED", Decimal("32"), approvals=True, signed=True)
-        completed_two = self.contract(crops[1], buyer_profiles[1], "COMPLETED", Decimal("41"), approvals=True, signed=True)
-        active = self.contract(crops[2], buyer_profiles[0], "ACTIVE", Decimal("29"), approvals=True, signed=True)
-        agreed = self.contract(crops[3], buyer_profiles[1], "AGREED", Decimal("36"), approvals=True)
-        negotiating = self.contract(crops[4], buyer_profiles[1], "NEGOTIATING", Decimal("27"), approvals=True)
-        draft = self.contract(crops[5], buyer_profiles[0], "DRAFT", Decimal("24"))
+        stages = [
+            ("Draft contract", "DRAFT", "PLANTED", 10, "UNFUNDED"),
+            ("Price negotiation", "NEGOTIATING", "GROWING", 25, "UNFUNDED"),
+            ("Contract agreement", "AGREED", "FLOWERING", 55, "FUNDED"),
+            ("Crop in progress", "ACTIVE", "FLOWERING", 75, "PARTIALLY_RELEASED"),
+            ("Completed delivery", "COMPLETED", "HARVESTED", 100, "RELEASED"),
+        ]
+        crop_specs = [
+            ("Tomato", "Arka Rakshak", "Tomato contract awaiting buyer review"),
+            ("Onion", "N-53", "Negotiation in progress"),
+            ("Wheat", "HD-2967", "Agreed contract awaiting activation"),
+            ("Potato", "Kufri Jyoti", "Growing crop with field updates"),
+            ("Turmeric", "Salem", "Harvest delivered and contract completed"),
+        ]
 
-        NegotiationOffer.objects.update_or_create(
-            contract=negotiating,
-            offered_by=buyer_profiles[1].user,
-            defaults={"offered_price": Decimal("31"), "status": "PENDING"},
-        )
+        for index, (crop_name, variety, description) in enumerate(crop_specs):
+            task, status, stage, progress, escrow_status = stages[index]
+            farmer_profile = farmer_profiles[index]
+            buyer_profile = buyer_profiles[index]
 
-        self.configure_payments(completed_one, "RELEASED")
-        self.configure_payments(completed_two, "RELEASED")
-        self.configure_payments(active, "PARTIALLY_RELEASED")
-        self.configure_payments(agreed, "UNFUNDED")
-        self.configure_payments(negotiating, "UNFUNDED")
-        self.configure_payments(draft, "UNFUNDED")
+            crop = Crop.objects.filter(farmer=farmer_profile, name=crop_name, variety=variety).first()
+            if crop is None:
+                crop = Crop.objects.create(
+                    farmer=farmer_profile,
+                    name=crop_name,
+                    variety=variety,
+                    cultivation_area=Decimal("12.50"),
+                    expected_quantity=Decimal("100") + index * Decimal("20"),
+                    minimum_contract_quantity=Decimal("30"),
+                    expected_price=Decimal("25") + index * Decimal("5"),
+                    farming_method="Organic" if index % 2 else "Conventional",
+                    quality_grade="Premium" if index == 4 else "Grade A",
+                    irrigation_type="Drip Irrigation",
+                    sowing_date=date(2026, 1, 1) + timedelta(days=index * 10),
+                    expected_harvest_date=date(2026, 5, 1) + timedelta(days=index * 12),
+                    delivery_location="Pune Collection Centre",
+                    description=description,
+                )
+            else:
+                crop.expected_quantity = Decimal("100") + index * Decimal("20")
+                crop.minimum_contract_quantity = Decimal("30")
+                crop.expected_price = Decimal("25") + index * Decimal("5")
+                crop.delivery_location = "Pune Collection Centre"
+                crop.description = description
+                crop.save()
 
-        self.stdout.write(self.style.SUCCESS("AgriSure demo data ready."))
-        self.stdout.write("Farmers: asha.demo@agrisure.test, ravi.demo@agrisure.test, meena.demo@agrisure.test, imran.demo@agrisure.test")
-        self.stdout.write("Buyers: buyer.one@agrisure.test, buyer.two@agrisure.test")
-        self.stdout.write("Password for all demo users: DemoPass123!")
-        self.stdout.write("Admin: admin.demo@agrisure.test / AdminDemo123!")
-        self.stdout.write("Contracts: 2 completed, 1 active, 1 agreed, 1 negotiating, 1 draft; 4 crops available.")
+            now = timezone.now()
+            contract_defaults = {
+                "farmer": farmer_profile,
+                "company": buyer_profile,
+                "agreed_quantity": crop.expected_quantity,
+                "agreed_price": crop.expected_price,
+                "delivery_location": crop.delivery_location,
+                "payment_terms": "20% advance and balance at delivery",
+                "terms_conditions": "Quality inspection and crop delivery as agreed.",
+                "status": status,
+            }
+            if status in ("AGREED", "ACTIVE", "COMPLETED"):
+                contract_defaults["farmer_approved_at"] = now
+                contract_defaults["company_approved_at"] = now
+                contract_defaults["price_agreed_at"] = now
+            if status in ("ACTIVE", "COMPLETED"):
+                contract_defaults["farmer_signed_at"] = now
+                contract_defaults["company_signed_at"] = now
+                contract_defaults["delivery_at"] = now
+            if status == "COMPLETED":
+                contract_defaults["delivery_confirmed_at"] = now
 
-    def admin(self):
-        user, _ = User.objects.get_or_create(email="admin.demo@agrisure.test", defaults={"username": "admin.demo@agrisure.test"})
-        user.username = "admin.demo@agrisure.test"
-        user.first_name = "AgriSure"
-        user.last_name = "Admin"
-        user.role = "ADMIN"
-        user.is_active = True
-        user.is_staff = True
-        user.is_superuser = True
-        user.is_verified = True
-        user.set_password("AdminDemo123!")
-        user.save()
+            contract, _ = Contract.objects.update_or_create(crop=crop, defaults=contract_defaults)
+            self.create_contract_support(contract, buyer_profile, farmer_profile, crop, task, status, stage, progress, escrow_status)
 
-    def farmer(self, first_name, last_name, email, farm_name, index):
+        self.stdout.write(self.style.SUCCESS("Created 10 staged demo users and 5 contract records."))
+        self.stdout.write("Password for every demo user: DemoPass123!")
+        self.stdout.write("Farmers: " + ", ".join(email for _, _, email, _, _ in farmers))
+        self.stdout.write("Buyers: " + ", ".join(email for _, email, _ in buyers))
+
+    def farmer(self, first_name, last_name, email, farm_name, verification, index):
         user, _ = User.objects.get_or_create(email=email, defaults={"username": email})
         user.username = email
         user.first_name = first_name
         user.last_name = last_name
         user.role = "FARMER"
         user.is_active = True
-        user.is_verified = True
+        user.is_verified = verification == "VERIFIED"
         user.set_password(self.password)
         user.save()
+
         profile, _ = FarmerProfile.objects.get_or_create(
             user=user,
             defaults={
                 "farm_name": farm_name,
-                "address": "AgriSure demonstration area",
+                "address": f"{farm_name}, Pune, Maharashtra",
                 "state": "Maharashtra",
                 "district": "Pune",
-                "land_size_acres": Decimal("12.50"),
-                "khasra_number": f"DEMO-{index}",
+                "land_size_acres": Decimal("12.50") + index,
+                "khasra_number": f"STAGE-{index}",
             },
         )
         profile.farm_name = farm_name
-        profile.address = "AgriSure demonstration area"
+        profile.address = f"{farm_name}, Pune, Maharashtra"
         profile.state = "Maharashtra"
         profile.district = "Pune"
-        profile.land_size_acres = Decimal("12.50")
-        profile.khasra_number = f"DEMO-{index}"
-        profile.verification_status = "VERIFIED"
+        profile.land_size_acres = Decimal("12.50") + index
+        profile.khasra_number = f"STAGE-{index}"
+        profile.verification_status = verification
         profile.save()
         return profile
 
-    def buyer(self, company_name, email):
+    def buyer(self, company_name, email, verification):
         user, _ = User.objects.get_or_create(email=email, defaults={"username": email})
         user.username = email
-        user.first_name = company_name.split()[0]
+        user.first_name = company_name
         user.role = "COMPANY"
         user.is_active = True
-        user.is_verified = True
+        user.is_verified = verification == "VERIFIED"
         user.set_password(self.password)
         user.save()
+
         profile, _ = CompanyProfile.objects.get_or_create(
             user=user,
             defaults={
                 "company_name": company_name,
                 "business_type": "FOOD_PROCESSOR",
-                "contact_person": "AgriSure Demo Buyer",
+                "contact_person": f"{company_name} Representative",
                 "company_address": "Pune, Maharashtra",
+                "gst_number": "27AAAAA0000A1Z5",
             },
         )
         profile.company_name = company_name
         profile.business_type = "FOOD_PROCESSOR"
-        profile.contact_person = "AgriSure Demo Buyer"
+        profile.contact_person = f"{company_name} Representative"
         profile.company_address = "Pune, Maharashtra"
-        profile.verification_status = "VERIFIED"
+        profile.verification_status = verification
         profile.save()
         return profile
 
-    def create_crops(self, farmer_profiles):
-        crop_specs = [
-            ("Tomato", "Arka Rakshak"),
-            ("Onion", "N-53"),
-            ("Wheat", "HD-2967"),
-            ("Potato", "Kufri Jyoti"),
-            ("Turmeric", "Salem"),
-            ("Soybean", "JS-9560"),
-            ("Maize", "PMH-1"),
-            ("Chickpea", "JG-11"),
-            ("Cotton", "Bt Cotton"),
-            ("Rice", "Basmati"),
-        ]
-        crops = []
-        for index, (name, variety) in enumerate(crop_specs):
-            profile = farmer_profiles[index % len(farmer_profiles)]
-            crop, _ = Crop.objects.get_or_create(
-                farmer=profile,
-                name=name,
-                variety=variety,
-                defaults={
-                    "expected_quantity": Decimal("100") + (index * Decimal("10")),
-                    "minimum_contract_quantity": Decimal("20"),
-                    "expected_price": Decimal("20") + index,
-                    "sowing_date": date(2026, 1, 1) + timedelta(days=index * 5),
-                    "expected_harvest_date": date(2026, 5, 1) + timedelta(days=index * 5),
-                    "delivery_location": "Pune Collection Centre",
-                    "description": "AgriSure workflow demonstration crop",
-                },
-            )
-            crop.expected_quantity = Decimal("100") + (index * Decimal("10"))
-            crop.minimum_contract_quantity = Decimal("20")
-            crop.expected_price = Decimal("20") + index
-            crop.sowing_date = date(2026, 1, 1) + timedelta(days=index * 5)
-            crop.expected_harvest_date = date(2026, 5, 1) + timedelta(days=index * 5)
-            crop.delivery_location = "Pune Collection Centre"
-            crop.description = "AgriSure workflow demonstration crop"
-            crop.save()
-            crops.append(crop)
-        return crops
+    def create_contract_support(self, contract, buyer, farmer, crop, task, status, stage, progress, escrow_status):
+        total = (contract.agreed_price or crop.expected_price) * contract.agreed_quantity
+        account, _ = EscrowAccount.objects.update_or_create(
+            contract=contract,
+            defaults={"total_amount": total, "status": escrow_status},
+        )
 
-    def contract(self, crop, buyer, status, price, approvals=False, signed=False):
-        contract, _ = Contract.objects.update_or_create(
-            crop=crop,
+        milestone_status = "PENDING"
+        if escrow_status == "PARTIALLY_RELEASED":
+            milestone_status = "FUNDED"
+        elif escrow_status == "RELEASED":
+            milestone_status = "RELEASED"
+        Milestone.objects.update_or_create(
+            contract=contract,
+            sequence=1,
             defaults={
-                "farmer": crop.farmer,
-                "company": buyer,
-                "agreed_quantity": crop.minimum_contract_quantity,
-                "agreed_price": price,
-                "delivery_location": crop.delivery_location,
-                "payment_terms": "20% advance after both signatures; 80% after delivery",
-                "terms_conditions": "Demonstration agreement for the AgriSure workflow.",
-                "status": status,
+                "name": "Delivery payment",
+                "amount": total,
+                "due_date": crop.expected_harvest_date,
+                "status": milestone_status,
+                "released_at": timezone.now() if milestone_status == "RELEASED" else None,
             },
         )
-        now = timezone.now()
-        contract.farmer_approved_at = now if approvals else None
-        contract.company_approved_at = now if approvals else None
-        contract.farmer_signed_at = now if signed else None
-        contract.company_signed_at = now if signed else None
-        contract.delivery_at = now - timedelta(days=2) if status == "COMPLETED" else None
-        contract.save()
-        return contract
 
-    def configure_payments(self, contract, account_status):
-        account = get_or_create_account(contract)
-        total = contract.total_amount
-        account.total_amount = total
-        account.status = account_status
-        account.funded_at = timezone.now() if account_status != "UNFUNDED" else None
-        account.save()
-        milestones = {milestone.sequence: milestone for milestone in contract.payment_milestones.all()}
-        for sequence, amount, name in (
-            (1, total * Decimal("0.20"), "20% advance"),
-            (2, total * Decimal("0.80"), "80% after delivery"),
-        ):
-            milestone = milestones[sequence]
-            milestone.name = name
-            milestone.amount = amount
-            milestone.status = (
-                "RELEASED"
-                if account_status == "RELEASED" or (account_status == "PARTIALLY_RELEASED" and sequence == 1)
-                else "FUNDED"
-                if account_status in ("FUNDED", "PARTIALLY_RELEASED")
-                else "PENDING"
+        CropUpdate.objects.update_or_create(
+            crop=crop,
+            contract=contract,
+            defaults={
+                "stage": stage,
+                "completion_percent": progress,
+                "notes": f"{task}: latest field update for {crop.name}.",
+            },
+        )
+
+        inspection_status = "REQUESTED"
+        if status == "ACTIVE":
+            inspection_status = "SCHEDULED"
+        elif status == "COMPLETED":
+            inspection_status = "COMPLETED"
+        Inspection.objects.update_or_create(
+            contract=contract,
+            defaults={
+                "scheduled_for": timezone.now() + timedelta(days=3),
+                "status": inspection_status,
+                "quality_grade": "Premium" if status == "COMPLETED" else "",
+                "certificate_reference": f"QC-{contract.id}-2026" if status == "COMPLETED" else "",
+                "notes": f"{task} workflow inspection",
+            },
+        )
+
+        if status == "NEGOTIATING":
+            NegotiationOffer.objects.update_or_create(
+                contract=contract,
+                offered_by=buyer.user,
+                defaults={"offered_price": contract.agreed_price or crop.expected_price, "status": "PENDING"},
             )
-            milestone.released_at = timezone.now() if milestone.status == "RELEASED" else None
-            milestone.save()
-        FundingTransaction.objects.filter(account=account).delete()
-        if account_status != "UNFUNDED":
-            FundingTransaction.objects.create(account=account, amount=total, transaction_type="FUNDING", reference="demo escrow")
-        if account_status in ("PARTIALLY_RELEASED", "RELEASED"):
-            FundingTransaction.objects.create(account=account, amount=total * Decimal("0.20"), transaction_type="RELEASE", reference="demo 20% advance")
-        if account_status == "RELEASED":
-            FundingTransaction.objects.create(account=account, amount=total * Decimal("0.80"), transaction_type="RELEASE", reference="demo 80% final payment")
+        elif status in ("AGREED", "ACTIVE", "COMPLETED"):
+            NegotiationOffer.objects.update_or_create(
+                contract=contract,
+                offered_by=buyer.user,
+                defaults={"offered_price": contract.agreed_price or crop.expected_price, "status": "ACCEPTED"},
+            )
+
+        if escrow_status in ("FUNDED", "PARTIALLY_RELEASED", "RELEASED"):
+            FundingTransaction.objects.get_or_create(
+                account=account,
+                transaction_type="FUNDING",
+                defaults={"amount": total, "status": "COMPLETED", "reference": f"DEMO-FUND-{contract.id}"},
+            )
+        if escrow_status == "RELEASED":
+            FundingTransaction.objects.get_or_create(
+                account=account,
+                transaction_type="RELEASE",
+                defaults={"amount": total, "status": "COMPLETED", "reference": f"DEMO-PAYOUT-{contract.id}"},
+            )
+
+        Notification.objects.update_or_create(
+            user=buyer.user,
+            title=f"{task}: Contract #{contract.id}",
+            defaults={
+                "message": f"The {crop.name} contract is at the {status} stage.",
+                "notification_type": "CONTRACT",
+                "is_read": status == "COMPLETED",
+            },
+        )
+        Notification.objects.update_or_create(
+            user=farmer.user,
+            title=f"{task}: Contract #{contract.id}",
+            defaults={
+                "message": f"Your {crop.name} crop has a {status} contract.",
+                "notification_type": "CONTRACT",
+                "is_read": status == "COMPLETED",
+            },
+        )
+        Message.objects.update_or_create(
+            sender=buyer.user,
+            recipient=farmer.user,
+            subject=f"{task} - {crop.name}",
+            defaults={
+                "contract": contract,
+                "body": f"Please complete the next action for Contract #{contract.id}: {task}.",
+            },
+        )
